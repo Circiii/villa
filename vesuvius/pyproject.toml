@@ -37,6 +37,9 @@ volume-only = [
 # Machine-learning & training stack
 models = [
     "torch>=2.12,<3",
+    # PyTorch ships no triton wheel for Windows; this community build stands in
+    # for the triton 3.7 that torch 2.12 pins on Linux. Same as spiral-fitting.
+    "triton-windows>=3.7,<3.8; sys_platform == 'win32'",
     "accelerate>=1.13.0",
     "pytorch-optimizer>=3.8.0",
     "huggingface-hub>=0.35.0",
@@ -112,6 +115,9 @@ label-transfer = [
 all = [
     # Machine-learning & training stack
     "torch>=2.12,<3",
+    # PyTorch ships no triton wheel for Windows; this community build stands in
+    # for the triton 3.7 that torch 2.12 pins on Linux. Same as spiral-fitting.
+    "triton-windows>=3.7,<3.8; sys_platform == 'win32'",
     "accelerate>=1.13.0",
     "pytorch-optimizer>=3.8.0",
     "huggingface-hub>=0.35.0",

@@ -23,7 +23,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.checkpoint import checkpoint
-from vc_reader import transforms as vc_transforms
+from vc_reader import cuda as vc_cuda, transforms as vc_transforms
 
 from dinovol_2.model.backbone import build_backbone
 from vesuvius.neural_tracing.winding_models.atlas_winding.atlas_mini_h import (
@@ -93,13 +93,15 @@ def normalize_ct(
         x_in = x.detach()
         if x_in.dtype not in (torch.uint8, torch.float32, torch.float64):
             x_in = x_in.float()
+        if x_in.is_cuda and not vc_cuda.is_available():
+            x_in = x_in.cpu()  # vc_reader built without CUDA (no nvcc) transforms only CPU tensors
         x_in = x_in.contiguous()
         if use_mask:
             valid = (x_in > 0).contiguous()
             out = op.batch({"image": x_in, "valid": valid}, targets=_vc_masked_targets())["image"]
         else:
             out = op.batch(x_in)
-        return out.float() if out.dtype != torch.float32 else out
+        return out.to(x.device, torch.float32)
 
 
 # ---------------------------------------------------------------------------

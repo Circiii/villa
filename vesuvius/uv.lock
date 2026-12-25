@@ -3572,6 +3572,14 @@ wheels = [
 ]
 
 [[package]]
+name = "triton-windows"
+version = "3.7.1.post27"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/94/f7/725aedb131e35ce5f94e6117154a6aca8b9e30cc058e19ec330072fc8990/triton_windows-3.7.1.post27-cp314-cp314-win_amd64.whl", hash = "sha256:b4b581bc56ea75321c404f0ef9f08aff0369cd05c4e5811a57c86bfe4e532938", size = 50903815, upload-time = "2026-06-21T16:48:36.618Z" },
+]
+
+[[package]]
 name = "typer"
 version = "0.26.8"
 source = { registry = "https://pypi.org/simple" }
@@ -3735,6 +3743,7 @@ all = [
     { name = "torchvision", version = "0.27.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'win32'" },
     { name = "torchvision", version = "0.27.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "sys_platform == 'win32'" },
     { name = "tqdm" },
+    { name = "triton-windows", marker = "sys_platform == 'win32'" },
     { name = "vc-object-store" },
     { name = "vc-reader" },
     { name = "villa-gpu-manager" },
@@ -3780,6 +3789,7 @@ models = [
     { name = "torchvision", version = "0.27.1", source = { registry = "https://pypi.org/simple" }, marker = "sys_platform != 'win32'" },
     { name = "torchvision", version = "0.27.1+cu130", source = { registry = "https://download.pytorch.org/whl/cu130" }, marker = "sys_platform == 'win32'" },
     { name = "tqdm" },
+    { name = "triton-windows", marker = "sys_platform == 'win32'" },
     { name = "vc-object-store" },
     { name = "vc-reader" },
     { name = "villa-gpu-manager" },
@@ -3888,6 +3898,8 @@ requires-dist = [
     { name = "tqdm", marker = "extra == 'all'", specifier = ">=4.67.1" },
     { name = "tqdm", marker = "extra == 'blending'", specifier = ">=4.67.1" },
     { name = "tqdm", marker = "extra == 'models'", specifier = ">=4.67.1" },
+    { name = "triton-windows", marker = "sys_platform == 'win32' and extra == 'all'", specifier = ">=3.7,<3.8" },
+    { name = "triton-windows", marker = "sys_platform == 'win32' and extra == 'models'", specifier = ">=3.7,<3.8" },
     { name = "vc-object-store", marker = "extra == 'all'", editable = "../vc_object_store" },
     { name = "vc-object-store", marker = "extra == 'models'", editable = "../vc_object_store" },
     { name = "vc-reader", marker = "extra == 'all'", editable = "../vc_reader" },
