@@ -1,0 +1,51 @@
+# Only on this fork: builds vc_reader on Linux from villa main and from the change, and runs the tests of both.
+name: Linux check
+on:
+  push:
+    branches: [linux-check]
+permissions:
+  contents: read
+env:
+  BASE: 54e1f07ad8097953035351f4b1db834ee1d59c99
+jobs:
+  reader:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [main, change]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.code == 'main' && '54e1f07ad8097953035351f4b1db834ee1d59c99' || github.sha }}
+      - name: System libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config ninja-build libblosc-dev libblosc2-dev \
+            libboost-dev libconcurrentqueue-dev libcurl4-openssl-dev libssh2-1-dev libsqlite3-dev liblz4-dev libzstd-dev \
+            nlohmann-json3-dev libjpeg-dev libpng-dev libtiff-dev zlib1g-dev
+      - uses: astral-sh/setup-uv@v6
+      - name: Python
+        run: |
+          uv venv --python 3.12 "$RUNNER_TEMP/env"
+          echo "$RUNNER_TEMP/env/bin" >> "$GITHUB_PATH"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/env" >> "$GITHUB_ENV"
+          uv pip install --python "$RUNNER_TEMP/env" "cmake>=3.28" "nanobind>=2.10.2" numpy scipy "zarr>=3" tifffile Pillow psutil pytest pytest-xdist
+          uv pip install --python "$RUNNER_TEMP/env" torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Build
+        run: |
+          cmake -S vc_reader -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DVC_READER_ENABLE_CUDA=OFF -DVC_READER_BUILD_NATIVE_TESTS=ON \
+            -DPython_EXECUTABLE="$RUNNER_TEMP/env/bin/python" -Dnanobind_DIR="$(python -m nanobind --cmake_dir)"
+          cmake --build build -j 4
+      - name: C++ tests
+        if: '!cancelled()'
+        run: ctest --test-dir build --output-on-failure -j 4 2>&1 | tail -80; exit ${PIPESTATUS[0]}
+      - name: Python tests
+        if: '!cancelled()'
+        run: VC_READER_BUILD_DIR="$PWD/build" python -m pytest vc_reader/tests -n 4 -q -p no:cacheprovider 2>&1 | tail -80; exit ${PIPESTATUS[0]}
+      - name: Tests of the index of stored chunks (vesuvius)
+        if: '!cancelled()'
+        run: |
+          uv pip install --python "$RUNNER_TEMP/env" ./vc_reader --config-settings=cmake.define.VC_READER_ENABLE_CUDA=OFF
+          PYTHONPATH="$PWD/vesuvius/src:$PWD" python -m pytest vesuvius/tests/data/test_zarr_chunk_index.py -q -p no:cacheprovider
