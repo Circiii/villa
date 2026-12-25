@@ -42,6 +42,8 @@ class FakeS3(http.server.BaseHTTPRequestHandler):
     secret: str
     fail_puts: list[int]
     methods: list[str]
+    sent: list[int]  # sizes of the ranges answered
+    absent: list[str]  # keys asked for and not stored
 
     def log_message(self, *args):
         pass
@@ -119,6 +121,7 @@ class FakeS3(http.server.BaseHTTPRequestHandler):
         if "list-type" not in query:
             key = self._key()
             if key not in self.objects:
+                self.absent.append(key)
                 return self._respond(404)
             data = self.objects[key]
             wanted = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
@@ -127,6 +130,7 @@ class FakeS3(http.server.BaseHTTPRequestHandler):
             first = int(wanted[1]) if wanted[1] else len(data) - int(wanted[2])
             last = int(wanted[2]) if wanted[1] and wanted[2] else len(data) - 1
             part = data[first:last + 1]
+            self.sent.append(len(part))
             self.send_response(206)
             self.send_header("Content-Length", str(len(part)))
             self.send_header("Content-Range", f"bytes {first}-{last}/{len(data)}")
@@ -153,7 +157,7 @@ class FakeS3(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture
 def s3():
-    handler = type("Handler", (FakeS3,), {"objects": {}, "secret": KEYS.secret_access_key, "fail_puts": [], "methods": []})
+    handler = type("Handler", (FakeS3,), {"objects": {}, "secret": KEYS.secret_access_key, "fail_puts": [], "methods": [], "sent": [], "absent": []})
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -243,6 +247,45 @@ def test_v3_and_shards(s3, tmp_path, version, shards):
     _local_copy(s3, tmp_path / "copy", "v3/")
     data[0:2, 0:2] = 0
     np.testing.assert_array_equal(zarr.open_array(tmp_path / "copy", mode="r")[:], data)
+
+
+def test_sharded_listing_reads_only_shard_indexes(s3):
+    w = ZarrWriter.create("s3://bucket/v3", shape=(64, 64), chunks=(8, 8), dtype="u1", version=3, shards=(32, 32), auth=s3.auth)
+    data = np.random.default_rng(0).integers(1, 255, (8, 8), dtype=np.uint8)
+    held = [(0, 1), (3, 3), (5, 2)]  # two chunks in shard 0/0, one in shard 1/0, none in the others
+    for chunk in held:
+        w.write_chunk(chunk, data)
+    s3.methods.clear()
+    s3.sent.clear()
+    assert w.stored_chunks() == held
+    index_bytes = 4 * 4 * 16 + 4
+    assert sorted(s3.sent) == [index_bytes, index_bytes]  # one index per stored shard, no payload
+    assert w.chunks_exist((3, 3), (3, 3)) and not w.chunk_exists((0, 0)) and not w.chunk_exists((7, 7))
+    assert set(s3.sent) == {index_bytes}
+
+
+def test_reader_asks_for_an_absent_shard_once(s3):
+    w = ZarrWriter.create("s3://bucket/sparse", shape=(64, 64), chunks=(8, 8), dtype="u1", version=3, shards=(32, 32), auth=s3.auth)
+    data = np.random.default_rng(0).integers(1, 255, (8, 8), dtype=np.uint8)
+    w.write_chunk((0, 0), data)
+    a = open_zarr("s3://bucket/sparse", auth=s3.auth)
+    s3.absent.clear()
+    for _ in range(2):  # the other three shards hold 48 chunks
+        got = a[:]
+        np.testing.assert_array_equal(got[:8, :8], data)
+        assert not got[8:].any() and not got[:, 8:].any()
+    assert sorted(s3.absent) == ["sparse/c.0.1", "sparse/c.1.0", "sparse/c.1.1"]
+
+
+def test_writer_patches_what_the_store_holds_now(s3):
+    w = ZarrWriter.create("s3://bucket/patched", shape=(16, 16), chunks=(8, 8), dtype="u1", version=3, shards=(16, 16), auth=s3.auth)
+    expected = np.zeros((16, 16), np.uint8)
+    # Partial chunks: the shard is absent, then holds one chunk, then two, then is patched again.
+    for region, value in ((np.s_[:4, :8], 1), (np.s_[:4, 8:], 2), (np.s_[4:8, 8:], 3), (np.s_[4:8, :8], 4)):
+        w[region] = value
+        expected[region] = value
+        np.testing.assert_array_equal(w[:], expected)
+    np.testing.assert_array_equal(open_zarr("s3://bucket/patched", auth=s3.auth)[:], expected)
 
 
 def test_writer_reads_the_store_not_the_caches(s3):

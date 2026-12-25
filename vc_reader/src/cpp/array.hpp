@@ -307,6 +307,7 @@ struct ArraySpec {
     std::string source_root, source_prefix;  // v3 physical objects; cache keys stay logical
     Index shard_chunks;
     bool shard_index_end = true, shard_index_crc = false;
+    bool store_changes = false;      // ask for a remote shard index at every read, never keep one
     bool offline = false;            // never fetch: a chunk in no layer raises CacheMiss
     // Offline: a chunk in no layer reads as fill instead, is remembered as absent in the
     // memory cache, and is recorded (Array::offline_misses), so a caller can complete a
@@ -364,7 +365,7 @@ public:
         if (!spec_.source_root.empty() && !spec_.offline)
             source_ = std::make_unique<ZarrStorage>(spec_.source_root, spec_.source_prefix, spec_.separator,
                 spec_.shard_chunks, spec_.shard_index_end, spec_.shard_index_crc, chunk_bytes_, http_.get(),
-                stats_.remote_fetches, stats_.remote_bytes, spec_.activity.get());
+                stats_.remote_fetches, stats_.remote_bytes, spec_.activity.get(), spec_.store_changes);
         if (spec_.compute && (!spec_.remote_url.empty() || !spec_.source_root.empty()))
             throw std::invalid_argument("a computed array has no remote or stored source");
         if (spec_.caller_thread_only && spec_.threads != 0)

@@ -90,9 +90,11 @@ StoreReader storeReader(const Access& access, int connections = 4);
 
 // Opens an array as the document `document` describes it instead of the one its
 // store publishes (a Writer changing its metadata, a group whose consolidated
-// metadata states its arrays), with `attributes` as its attributes when given.
+// metadata states its arrays), with `attributes` as its attributes when given. With
+// `storeChanges` (a Writer's own reader) every read asks a remote store for its shard
+// indexes anew instead of keeping them.
 OpenedArray openArrayAs(const std::string& location, const OpenOptions& options, std::optional<Json> document,
-                        std::optional<Json> attributes = std::nullopt);
+                        std::optional<Json> attributes = std::nullopt, bool storeChanges = false);
 
 // A remote node's place under a cache root, as a relative path: the folder its
 // chunks are cached in. One for every spelling of the location (an S3 location

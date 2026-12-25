@@ -7,6 +7,7 @@
 #include "format.hpp"
 #include "files.hpp"
 #include "../atomic_file.hpp"
+#include "../thread_pool.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -195,7 +196,7 @@ OpenedArray openStored(const Store& store, Json document)
     options.access = store.access();
     options.threads = 4;
     options.readMode = "slab";
-    return detail::openArrayAs(store.location(), options, std::optional<Json>(std::move(document)));
+    return detail::openArrayAs(store.location(), options, std::optional<Json>(std::move(document)), std::nullopt, true);
 }
 
 const char* metadataName(const ArrayMeta& meta)
@@ -270,6 +271,19 @@ struct Writer::Impl {
             if (shards) stored[i] /= shards->ratios[i];
         }
         return (meta.v3 ? meta.v3->prefix : "") + vcr::chunkKey(stored, meta.separator);
+    }
+
+    // One shard's index, without its chunks; nothing when the store has no such shard.
+    std::optional<Store::Part> shardIndex(const std::string& key) const
+    {
+        if (!store->remote()) {
+            LocalShard shard(path / key, *shards);
+            if (shard.index.empty()) return std::nullopt;
+            return Store::Part{std::move(shard.index), shard.total};
+        }
+        auto index = store->readPart(key, shards->indexBytes, shards->indexEnd);
+        if (index) shards->validate(index->bytes, index->objectSize);
+        return index;
     }
 
     // One stored position of a shard and its new encoded payload; null removes it.
@@ -585,8 +599,7 @@ bool Writer::chunksExist(const Index& first, const Index& last) const
         if (first[i] > last[i]) throw std::invalid_argument("empty chunk box");
 
     std::string previous;
-    std::optional<TemporaryFile> local;
-    std::optional<LocalShard> shard;
+    std::optional<Store::Part> shard;
     Index chunk = first;
     do {
         const auto key = impl_->chunkKey(chunk);
@@ -595,21 +608,12 @@ bool Writer::chunksExist(const Index& first, const Index& last) const
             continue;
         }
         if (!shard || previous != key) {
-            fs::path file = impl_->path / key;
-            if (impl_->store->remote()) {
-                const auto stored = impl_->store->read(key);
-                if (!stored) return false;
-                shard.reset();
-                if (!local) local.emplace();
-                atomicWrite(local->path, *stored);
-                file = local->path;
-            }
-            shard.emplace(file, *impl_->shards);
-            if (shard->index.empty()) return false;
+            shard = impl_->shardIndex(key);
+            if (!shard) return false;
             previous = key;
         }
         const auto position = impl_->shards->locate(chunk).second;
-        if (!impl_->shards->entry(shard->index, position, shard->total)) return false;
+        if (!impl_->shards->entry(shard->bytes, position, shard->objectSize)) return false;
     } while (nextIndex(chunk, first, last));
     return true;
 }
@@ -622,7 +626,7 @@ std::vector<Index> Writer::storedChunks(bool strict) const
     Index grid(rank);
     for (std::size_t i = 0; i < rank; ++i)
         grid[i] = std::max<std::int64_t>(meta.shape[i] / meta.chunks[i] + (meta.shape[i] % meta.chunks[i] != 0), 1);
-    std::vector<Index> stored;
+    std::vector<Index> stored, shards;
     for (auto index : chunkKeyIndices(*impl_->store, prefix, meta.separator, rank, strict)) {
         if (strict) {
             for (std::size_t axis = 0; axis < rank; ++axis) {
@@ -639,23 +643,30 @@ std::vector<Index> Writer::storedChunks(bool strict) const
                 stored.push_back(std::move(index));
             continue;
         }
-        const auto& ratios = impl_->shards->ratios;
-        std::size_t count = 1;
-        for (std::size_t i = 0; i < rank; ++i)
-            count *= std::size_t(ratios[i]);
-        for (std::size_t n = 0; n < count; ++n) {
-            Index chunk(rank);
-            auto rem = n;
-            bool inside = true;
-            for (std::size_t i = rank; i-- > 0;) {
-                chunk[i] = index[i] * ratios[i] + std::int64_t(rem % std::size_t(ratios[i]));
-                rem /= std::size_t(ratios[i]);
-                inside &= chunk[i] >= 0 && chunk[i] < grid[i];
-            }
-            if (inside && chunkExists(chunk))
-                stored.push_back(std::move(chunk));
-        }
+        shards.push_back(std::move(index));
     }
+    // Each shard's index is read once: remotely on the store's 16 connections, this thread's included.
+    std::mutex mutex;
+    ThreadPool pool(impl_->store->remote() ? std::min<std::size_t>(shards.size(), 16) - !shards.empty() : 0);
+    pool.parallel_for(shards.size(), [&](std::size_t s) {
+        const auto& ratios = impl_->shards->ratios;
+        Index lo(rank), hi(rank);
+        for (std::size_t i = 0; i < rank; ++i) {
+            lo[i] = shards[s][i] * ratios[i];
+            hi[i] = std::min(lo[i] + ratios[i], grid[i]) - 1;
+            if (hi[i] < lo[i]) return;  // a stray object outside the array
+        }
+        const auto index = impl_->shardIndex(prefix + vcr::chunkKey(shards[s], meta.separator));
+        if (!index) return;
+        std::vector<Index> held;
+        Index chunk = lo;
+        do {
+            if (impl_->shards->entry(index->bytes, impl_->shards->locate(chunk).second, index->objectSize))
+                held.push_back(chunk);
+        } while (nextIndex(chunk, lo, hi));
+        std::lock_guard lock(mutex);
+        stored.insert(stored.end(), std::make_move_iterator(held.begin()), std::make_move_iterator(held.end()));
+    });
     std::sort(stored.begin(), stored.end());
     return stored;
 }

@@ -9,6 +9,7 @@
 #include <atomic>
 #include <limits>
 #include <optional>
+#include <unordered_set>
 
 namespace vcr {
 
@@ -22,10 +23,10 @@ public:
     ZarrStorage(std::string root, std::string prefix, std::string separator, Index shards,
                 bool index_end, bool index_crc, std::size_t chunk_bytes, HttpClient* http,
                 std::atomic<std::uint64_t>& requests, std::atomic<std::uint64_t>& bytes,
-                ActivityMeter* activity = nullptr)
+                ActivityMeter* activity = nullptr, bool store_changes = false)
         : root_(std::move(root)), prefix_(std::move(prefix)), separator_(std::move(separator)),
           layout_(std::move(shards), index_end, index_crc, chunk_bytes), http_(http),
-          requests_(requests), bytes_(bytes), activity_(activity)
+          requests_(requests), bytes_(bytes), activity_(activity), store_changes_(store_changes)
     {}
 
     bool read(const std::string& key, std::vector<std::uint8_t>& body)
@@ -183,15 +184,22 @@ private:
     std::shared_ptr<const IndexData> shard_index(const std::string& path)
     {
         std::lock_guard lock(index_mutex_);
-        // Remote stores can reuse one index (at most 8 MiB).
-        if (cached_path_ == path && cached_index_) return cached_index_;
+        if (!store_changes_) {
+            // Remote stores can reuse one index (at most 8 MiB).
+            if (cached_path_ == path && cached_index_) return cached_index_;
+            // Every inner chunk of an absent shard is absent: ask the store once, not once per chunk.
+            if (missing_shards_.contains(path)) return nullptr;
+        }
         auto index = std::make_shared<IndexData>();
         ++requests_;
         const NetworkActivity net(activity_);
         auto response = http_->get_range(path, index->bytes,
             layout_.indexEnd ? "-"+std::to_string(layout_.indexBytes) : "0-"+std::to_string(layout_.indexBytes-1), layout_.indexBytes);
         bytes_ += response.bytes;
-        if (response.status == 404) return nullptr;
+        if (response.status == 404) {
+            missing_shards_.insert(path);
+            return nullptr;
+        }
         unsigned long long first = 0, last = 0, total = 0;
         if (std::sscanf(response.content_range.c_str(), "bytes %llu-%llu/%llu", &first, &last, &total) != 3 || total < layout_.indexBytes)
             throw std::runtime_error("invalid HTTP shard index Content-Range");
@@ -213,8 +221,10 @@ private:
     std::atomic<std::uint64_t>& requests_;
     std::atomic<std::uint64_t>& bytes_;
     ActivityMeter* activity_ = nullptr;  // the owning array's; may be null
+    bool store_changes_;
     std::mutex index_mutex_;
     std::string cached_path_;
     std::shared_ptr<const IndexData> cached_index_;
+    std::unordered_set<std::string> missing_shards_;
 };
 } // namespace vcr

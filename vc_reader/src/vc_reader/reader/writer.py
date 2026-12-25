@@ -278,7 +278,7 @@ class ZarrWriter:
 
     def __getitem__(self, key: Any) -> np.ndarray:
         """What is stored now, by the indexing of :class:`ZarrReader`."""
-        if self._reader is None:
+        if self._reader is None or self._reader._pid != os.getpid():
             # The writer's own reader: the store as it is, never the caches.
             settings, _ = _make_settings(self.path, cache_writes=False, read_mode="slab", auth=self._access)
             self._reader = ZarrReader(settings, None, self._native.open_reader())

@@ -162,7 +162,7 @@ OpenedArray openArray(const std::string& input, const OpenOptions& options)
 }
 
 OpenedArray detail::openArrayAs(const std::string& input, const OpenOptions& options, std::optional<Json> document,
-                                std::optional<Json> attributes)
+                                std::optional<Json> attributes, bool storeChanges)
 {
     if (options.readMode != "mmap" && options.readMode != "slab")
         throw std::invalid_argument("read_mode must be 'mmap' or 'slab'");
@@ -257,6 +257,7 @@ OpenedArray detail::openArrayAs(const std::string& input, const OpenOptions& opt
         spec.shard_chunks = out.meta.v3->shards;
         spec.shard_index_end = out.meta.v3->indexEnd;
         spec.shard_index_crc = out.meta.v3->indexCrc;
+        spec.store_changes = storeChanges;
     }
     spec.threads = options.threads ? options.threads
                                    : remote ? 32 : std::min<std::size_t>(16, std::max(4u, std::thread::hardware_concurrency()));

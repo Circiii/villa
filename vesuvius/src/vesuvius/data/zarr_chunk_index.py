@@ -1,13 +1,14 @@
 """
-Fast occupancy bitmap for zarr v2 arrays.
+Fast occupancy bitmap for zarr arrays.
 
 Given a zarr array whose chunks are laid out as `<dim0>.<dim1>.<...>` files,
 build a boolean numpy array over the chunk grid marking which chunks actually
 exist on disk/S3. This lets callers pre-filter patches that fall entirely in
 empty regions of a sparse input volume without ever reading the underlying data.
+The chunks of a zarr v3 array, sharded or not, are listed by vc_reader.
 
-Also provides a disk cache keyed by the array's `.zarray` ETag (S3) or mtime
-(local), so repeat runs pay no listing cost after the first.
+Also provides a disk cache keyed by the array's `.zarray` or `zarr.json`, so
+repeat runs pay no listing cost after the first.
 
 Cache lookup order (read): explicit override URL (env var
 ``VESUVIUS_CHUNK_OCCUPANCY_URL``) → sidecar next to the input array →
@@ -29,7 +30,7 @@ from typing import List, Optional, Tuple
 
 import numpy as np
 from tqdm.auto import tqdm
-from vc_reader.reader import ObjectStore
+from vc_reader.reader import ObjectStore, ZarrWriter
 
 from vesuvius.utils.k8s import get_tqdm_kwargs
 
@@ -55,6 +56,13 @@ def _read_url(url: str, *, anon: bool = False) -> Optional[bytes]:
     return ObjectStore(parent, auth=_input_auth(anon)).read(name)
 
 
+def _read_metadata(array_url: str, *, anon: bool = False) -> Optional[bytes]:
+    """The array's `.zarray`, or the `zarr.json` of a v3 array; None when it has neither."""
+    root = array_url.rstrip("/")
+    data = _read_url(f"{root}/.zarray", anon=anon)
+    return data if data is not None else _read_url(f"{root}/zarr.json", anon=anon)
+
+
 def _local_cache_dir() -> Path:
     d = Path(os.environ.get("VESUVIUS_CACHE_DIR", Path.home() / ".cache" / "vesuvius")) / "chunk_occupancy"
     d.mkdir(parents=True, exist_ok=True)
@@ -71,9 +79,9 @@ def _sidecar_url(array_url: str) -> str:
 
 
 def _zarray_signature(array_url: str, *, anon: bool = False) -> Optional[str]:
-    """A short stable signature of the array's .zarray: the MD5 S3 lists as its ETag."""
+    """A short stable signature of the array's metadata: the MD5 S3 lists as its ETag."""
     try:
-        data = _read_url(array_url.rstrip("/") + "/.zarray", anon=anon)
+        data = _read_metadata(array_url, anon=anon)
     except Exception:
         return None
     return None if data is None else hashlib.md5(data).hexdigest()
@@ -195,17 +203,31 @@ def _save_cached(array_url: str, sig: str, bitmap: np.ndarray) -> None:
 
 
 def _read_zarray(array_url: str, *, anon: bool = False) -> Optional[dict]:
-    """Fetch and parse `.zarray` for the given array URL.
+    """Fetch and parse `.zarray` (or a v3 `zarr.json`) for the given array URL.
 
     Returns the parsed JSON dict, or None on any failure (caller falls back
     to the lazy empty-detection path).
     """
-    zarray_url = array_url.rstrip("/") + "/.zarray"
     try:
-        return json.loads(_read_url(zarray_url, anon=anon))
+        return json.loads(_read_metadata(array_url, anon=anon))
     except Exception as e:
-        warnings.warn(f"Failed to read {zarray_url}: {e}")
+        warnings.warn(f"Failed to read the zarr metadata of {array_url}: {e}")
         return None
+
+
+def _v3_occupancy(array_url: str, grid_dims: Tuple[int, ...], spatial_axes: Tuple[int, ...], *, anon: bool) -> Optional[np.ndarray]:
+    """The occupancy of a zarr v3 array: a sharded one is known from its shard indexes, without reading a chunk."""
+    try:
+        stored = ZarrWriter.open(array_url, auth=_input_auth(anon)).stored_chunks()
+    except (ValueError, OSError, RuntimeError) as e:  # not listable, or a damaged shard index
+        warnings.warn(f"Cannot list the chunks of {array_url}: {e}")
+        return None
+    if not stored:
+        warnings.warn(f"No stored chunks found under {array_url}; falling back to lazy empty-patch detection")
+        return None
+    occupancy = np.zeros(grid_dims, dtype=bool)
+    occupancy[tuple(np.asarray(stored)[:, spatial_axes].T)] = True
+    return occupancy
 
 
 def build_chunk_occupancy(
@@ -218,7 +240,7 @@ def build_chunk_occupancy(
     anon: bool = False,
 ) -> Optional[np.ndarray]:
     """
-    Build a boolean bitmap over the spatial chunk grid of a zarr v2 array.
+    Build a boolean bitmap over the spatial chunk grid of a zarr array.
 
     Args:
         array_url: URL pointing at the zarr array directory (contains `.zarray`
@@ -286,6 +308,12 @@ def build_chunk_occupancy(
     zarray = _read_zarray(array_url, anon=anon)
     if zarray is None:
         return None
+    if zarray.get("zarr_format") == 3:
+        print(f"  Building chunk occupancy index for {array_url} (grid {grid_dims}, zarr v3)...")
+        occupancy = _v3_occupancy(array_url, grid_dims, spatial_axes, anon=anon)
+        if occupancy is not None and use_cache and sig is not None:
+            _save_cached(array_url, sig, occupancy)
+        return occupancy
     sep = zarray.get("dimension_separator", ".")
     if sep not in (".", "/"):
         warnings.warn(f"Unknown dimension_separator {sep!r} for {array_url}; skipping chunk index")

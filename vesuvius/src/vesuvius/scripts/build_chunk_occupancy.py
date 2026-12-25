@@ -18,10 +18,11 @@ Example::
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from typing import Tuple
+
+from vc_reader.reader import open_zarr
 
 from vesuvius.data.zarr_chunk_index import (
     ENV_OVERRIDE_URL,
@@ -30,19 +31,14 @@ from vesuvius.data.zarr_chunk_index import (
 )
 
 
-def read_zarray(volume_path: str, *, anon: bool) -> dict:
-    return json.loads(_read_url(volume_path.rstrip("/") + "/.zarray", anon=anon))
-
-
-def extract_chunks_shape(zarray: dict) -> Tuple[Tuple[int, ...], Tuple[int, ...]]:
-    chunks = tuple(int(v) for v in zarray["chunks"])
-    shape = tuple(int(v) for v in zarray["shape"])
-    return chunks, shape
+def read_chunks_shape(volume_path: str, *, anon: bool) -> Tuple[Tuple[int, ...], Tuple[int, ...]]:
+    array = open_zarr(volume_path, auth=None if anon else "aws")
+    return tuple(int(v) for v in array.chunks), tuple(int(v) for v in array.shape)
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--volume-path", required=True, help="URL of the zarr v2 array (contains .zarray).")
+    parser.add_argument("--volume-path", required=True, help="URL of the zarr array (contains .zarray or zarr.json).")
     parser.add_argument("--output", required=True, help="URL where the .npz cache should be written.")
     parser.add_argument("--input-anon", action="store_true", help="Read the input array with unsigned S3 requests.")
     parser.add_argument("--verbose", action="store_true", help="Verbose logging.")
@@ -52,12 +48,11 @@ def main(argv=None) -> int:
     output = args.output
 
     try:
-        zarray = read_zarray(volume_path, anon=args.input_anon)
+        chunks, shape = read_chunks_shape(volume_path, anon=args.input_anon)
     except Exception as exc:
-        print(f"ERROR: failed to read .zarray at {volume_path}: {exc}", file=sys.stderr)
+        print(f"ERROR: failed to read the zarr metadata at {volume_path}: {exc}", file=sys.stderr)
         return 1
 
-    chunks, shape = extract_chunks_shape(zarray)
     print(f"Input array: {volume_path} (shape={shape}, chunks={chunks})")
     print(f"Cache output: {output}")
 

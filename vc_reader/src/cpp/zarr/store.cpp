@@ -10,6 +10,7 @@
 #include "files.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 
 namespace fs = std::filesystem;
@@ -104,6 +105,22 @@ bool Store::remote() const { return impl_->remote; }
 std::optional<std::string> Store::read(const std::string& name) const
 {
     return impl_->signedRequest([&] { return impl_->currentReader()(impl_->location, name); });
+}
+
+std::optional<Store::Part> Store::readPart(const std::string& name, std::size_t length, bool fromEnd) const
+{
+    if (!impl_->remote) throw std::invalid_argument("readPart reads remote stores: " + impl_->location);
+    Part part;
+    const auto range = fromEnd ? "-" + std::to_string(length) : "0-" + std::to_string(length - 1);
+    const auto response = impl_->signedRequest(
+        [&] { return impl_->client()->get_range(impl_->url(name), part.bytes, range, length); });
+    if (response.status == 404) return std::nullopt;
+    unsigned long long first = 0, last = 0, total = 0;
+    if (std::sscanf(response.content_range.c_str(), "bytes %llu-%llu/%llu", &first, &last, &total) != 3 ||
+        total < length || first != (fromEnd ? total - length : 0) || last - first + 1 != length)
+        throw std::runtime_error("invalid HTTP Content-Range for " + impl_->url(name));
+    part.objectSize = total;
+    return part;
 }
 
 void Store::write(const std::string& name, std::string_view data, Durability durability) const
