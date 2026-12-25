@@ -39,7 +39,8 @@ jobs:
       - name: Python tests
         if: '!cancelled()'
         working-directory: vc_reader
-        run: python -m pytest tests -n 4 -q -p no:cacheprovider 2>&1 | tail -120; exit ${PIPESTATUS[0]}
+        # The deselected test needs the compiled modules inside vc_reader/src; here the reader is an installed wheel.
+        run: python -m pytest tests -n 4 -q -p no:cacheprovider --deselect tests/test_training_workflows.py::TrainingTests::test_catalog_and_training_support_import_without_torch_numpy 2>&1 | tail -120; exit ${PIPESTATUS[0]}
       - name: Tests of the index of stored chunks (vesuvius)
         if: '!cancelled()'
         working-directory: vesuvius
