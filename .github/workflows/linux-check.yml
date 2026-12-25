@@ -28,10 +28,10 @@ jobs:
       - uses: astral-sh/setup-uv@v6
       - name: Python
         run: |
-          uv venv --python 3.12 "$RUNNER_TEMP/env"
+          uv venv --python 3.14 "$RUNNER_TEMP/env"
           echo "$RUNNER_TEMP/env/bin" >> "$GITHUB_PATH"
           echo "VIRTUAL_ENV=$RUNNER_TEMP/env" >> "$GITHUB_ENV"
-          uv pip install --python "$RUNNER_TEMP/env" "cmake>=3.28" "nanobind>=2.10.2" numpy scipy "zarr>=3" tifffile Pillow psutil pytest pytest-xdist
+          uv pip install --python "$RUNNER_TEMP/env" "cmake>=3.28" "nanobind>=2.10.2" numpy scipy "zarr>=3" tifffile imagecodecs Pillow psutil pytest pytest-xdist
           uv pip install --python "$RUNNER_TEMP/env" torch --index-url https://download.pytorch.org/whl/cpu
       # The C++ part (cmake build, 60 of 60 tests on both) ran in the first run of this workflow.
       - name: Build
